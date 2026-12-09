@@ -36,7 +36,7 @@ In `buildScene()`, the `F` array holds each flower's position (`c`), facing dire
 
 ## Live demo
 
-https://nakul-yadav01.github.io/The-Kiss/
+https://nakul-yadav01.github.io/The-Kiss/kiss.html
 
 ## The Kiss in Code (`kiss.html`)
 
