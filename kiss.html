@@ -1,0 +1,483 @@
+<title>The Kiss in Code</title>
+<style>
+/* Layout: one 9:16 canvas that holds the whole reel (header, painting, code), with a control bar under it. */
+:root {
+  --ink: #0b0805;
+  --paper: #efe6d2;
+  --muted: #8d8573;
+  --gold: #f2b84b;
+  --panel: rgba(23, 17, 9, 0.92);
+  --field: rgba(239, 230, 210, 0.08);
+  --line: rgba(239, 230, 210, 0.18);
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: dark;
+}
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--ink); color: var(--paper); font-family: var(--body); display: flex; flex-direction: column; align-items: center; overflow: hidden; }
+canvas { display: block; flex: none; background: var(--ink);
+  width: min(100vw, calc((100vh - 120px) * 9 / 16)); width: min(100vw, calc((100dvh - 120px) * 9 / 16)); aspect-ratio: 9 / 16; }
+.ctrl { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 10px; box-sizing: border-box; width: 100%; padding: 10px max(16px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+button { font: 600 0.85rem var(--body); cursor: pointer; border-radius: 999px; padding: 8px 15px; }
+.primary { color: var(--ink); background: var(--gold); border: 0; }
+.primary:hover { background: #ffd070; }
+.ghost { color: var(--paper); background: transparent; border: 1px solid var(--line); }
+.ghost:hover { background: var(--field); }
+button:disabled { opacity: 0.45; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--paper); outline-offset: 2px; }
+input[type=range] { accent-color: var(--gold); flex: 1 1 160px; min-width: 120px; max-width: 320px; margin: 0; }
+select { font: 400 0.85rem var(--body); color: var(--paper); background: var(--field); border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; }
+select option { background: #1b1409; color: var(--paper); }
+.modal { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(6, 4, 2, 0.85); }
+.modal .card { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: min(92vw, 420px); }
+.modal video { display: block; max-width: 100%; max-height: 72vh; border-radius: 12px; border: 1px solid var(--line); background: #000; }
+.modal p { margin: 0; font-size: 0.8rem; color: var(--muted); }
+.modal .btns { display: flex; gap: 10px; }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;700&display=swap">
+
+<canvas id="c" aria-label="Gustav Klimt's The Kiss painted from text characters by code, built in seven steps"></canvas>
+
+<div class="ctrl">
+  <button class="primary" id="play" type="button">Pause</button>
+  <button class="ghost" id="next" type="button">Next step</button>
+  <button class="ghost" id="restart" type="button">Restart</button>
+  <input type="range" id="scrub" min="0" max="24" step="0.01" value="0" aria-label="Timeline">
+  <select id="speed" aria-label="Speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select>
+  <button class="ghost" id="bgmbtn" type="button" hidden>Music: on</button>
+  <button class="ghost" id="rec" type="button">Save video</button>
+</div>
+
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Video preview" hidden>
+  <div class="card">
+    <video id="pv" controls autoplay loop playsinline></video>
+    <p>Preview. Download it, or discard and try again.</p>
+    <div class="btns"><button class="primary" id="mdl" type="button">Download</button><button class="ghost" id="mclose" type="button">Discard</button></div>
+  </div>
+</div>
+
+<script>
+(function () {
+"use strict";
+
+/* ---------- the canvas: one 720 x 1280 reel, drawn at 1.5x ---------- */
+const W = 720, H = 1280, SC = 1.5;
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+cv.width = W * SC; cv.height = H * SC;
+const MONO = '"JetBrains Mono", ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace';
+
+/* ---------- the character grid the painting lives in ---------- */
+const COLS = 100, ROWS = 76, N = COLS * ROWS;
+const ART = { x: 0, y: 100, w: 720, h: 748 };
+const CH = new Array(N).fill(null), CR = new Uint8Array(N), CG = new Uint8Array(N), CB = new Uint8Array(N);
+let T = 0;                                   // seconds since the run started
+
+function hash(a, b) {
+  let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const clamp = t => Math.max(0, Math.min(1, t));
+const ease = t => t * t * (3 - 2 * t);
+const sq = a => a * a;
+const mod = (a, n) => ((a % n) + n) % n;
+const X = u => Math.floor(u * COLS), Y = v => Math.floor(v * ROWS);
+
+function tint(x, y, ch, c, k) {
+  x = Math.floor(x); y = Math.floor(y);
+  if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return;
+  k = k === undefined ? 1 : k;
+  const i = y * COLS + x;
+  CH[i] = ch;
+  CR[i] = Math.min(255, c[0] * 255 * k); CG[i] = Math.min(255, c[1] * 255 * k); CB[i] = Math.min(255, c[2] * 255 * k);
+}
+function each(fn) {
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) fn(x, y, (x + 0.5) / COLS, (y + 0.5) / ROWS);
+}
+function around(u, v, r, fn) {
+  for (let y = Y(v - r); y <= Y(v + r); y++) for (let x = X(u - r / 0.96); x <= X(u + r / 0.96); x++) {
+    const a = (x + 0.5) / COLS, b = (y + 0.5) / ROWS, d = Math.hypot((a - u) * 0.96, b - v);
+    if (d <= r) fn(x, y, d, a, b);
+  }
+}
+
+/* ---------- the shapes of the painting, in 0..1 picture coordinates ---------- */
+function bell(u, v) {                         // 0 outside, else distance from the edge
+  const t = 0.06, b = 0.84, l = 0.275, r = 0.62 + 0.17 * clamp((v - 0.1) / 0.74), R = 0.07;
+  if (u < l || u > r || v < t || v > b) return 0;
+  let d = Math.min(u - l, r - u, b - v);
+  if (v < t + R) {
+    if (u < l + R || u > r - R) {
+      const cu = u < (l + r) / 2 ? l + R : r - R, dd = Math.hypot((u - cu) * 0.96, v - (t + R));
+      if (dd > R) return 0;
+      d = Math.min(d, R - dd);
+    } else d = Math.min(d, v - t);
+  }
+  return Math.max(d, 1e-3);
+}
+const cliff = u => u > 0.83 ? 1 : 0.74 + 0.13 * Math.pow(u / 0.83, 1.2);
+const dressAt = (u, v) => u > 0.52 && v > 0.27 && bell(u, v) > 0.012;
+const robeAt = (u, v) => u < 0.52 && v > 0.2 && bell(u, v) > 0.012;
+function oval(u, v, o) {
+  const dx = (u - o[0]) * 0.96, dy = v - o[1], c = Math.cos(o[4]), s = Math.sin(o[4]);
+  return sq((dx * c + dy * s) / o[2]) + sq((-dx * s + dy * c) / o[3]) <= 1;
+}
+
+/* ---------- palettes ---------- */
+const LEAF = [[.5, .34, .1], [.68, .48, .13], [.9, .66, .18], [.4, .26, .08]];
+const SPARK = [1, .92, .7];
+const GRASS = [[.16, .5, .18], [.26, .65, .22], [.12, .4, .15], [.36, .72, .25]];
+const BLOOM = [[1, .25, .25], [.4, .5, 1], [.8, .4, .95], [1, .85, .25], [.95, .95, .9]];
+const RIM = [1, .95, .65];
+const CLOAK = [[1, .8, .12], [.95, .7, .08], [1, .88, .25], [.9, .65, .06], [1, .82, .2]];
+const PALE = [[.02, .02, .02], [.6, .6, .64], [.92, .9, .8]];
+const GILT = [1, .85, .3];
+const SKIN = [[.93, .8, .72], [.85, .68, .6], [.97, .88, .8]];
+const DARK = [[.05, .05, .04], [.1, .28, .09], [.2, .42, .14]];
+const COPPER = [[.88, .36, .14], [.95, .2, .3], [.4, .5, .95], [.93, .55, .2]];
+
+/* ---------- the pieces: 31 robe blocks, 51 dress rings, 5 face parts ---------- */
+const RECTS = (function () {
+  const rng = mulberry32(11), taken = new Set(), out = [];
+  const kinds = [[0, 12, 2, 2, 4, 5], [1, 9, 1, 1, 6, 6], [2, 10, 2, 1, 2, 1]];   // k, count, minW, spanW, minH, spanH
+  kinds.forEach(([k, n, w0, ws, h0, hs]) => {
+    for (let made = 0, g = 0; made < n && g < 30000; g++) {
+      const w = w0 + (rng() * (ws + 1) | 0), h = h0 + (rng() * (hs + 1) | 0);
+      const x0 = 28 + (rng() * 22 | 0), y0 = 16 + (rng() * 44 | 0);
+      let ok = true;
+      for (let j = 0; j < h && ok; j++) for (let i = 0; i < w && ok; i++) {
+        const u = (x0 + i + 0.5) / COLS, v = (y0 + j + 0.5) / ROWS;
+        if (!robeAt(u, v) || taken.has((y0 + j) * COLS + x0 + i)) ok = false;
+      }
+      if (!ok) continue;
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) taken.add((y0 + j) * COLS + x0 + i);
+      out.push([x0, y0, w, h, k]); made++;
+    }
+  });
+  return out.sort((a, b) => a[1] - b[1]);
+})();
+const DOTS = (function () {
+  const RED = [[1, .3, .25], [.85, .1, .1], [1, .6, .3]], PINK = [[1, .55, .8], [.9, .3, .65], [1, .8, .9]];
+  const BLUE = [[.35, .5, 1], [.2, .3, .85], [.6, .75, 1]], PURPLE = [[.8, .45, .95], [.55, .25, .8], [.95, .7, 1]];
+  const CREAM = [[.98, .93, .78], [.72, .55, .28], [.4, .28, .12]], BROWN = [[.88, .7, .38], [.5, .33, .14], [.9, .8, .5]];
+  const flowers = [[.545, .265, .026, RED], [.545, .335, .026, PINK], [.515, .445, .022, BLUE],
+                   [.55, .52, .026, PURPLE], [.53, .605, .022, BLUE], [.54, .725, .028, RED]];
+  const rng = mulberry32(5), out = flowers.slice();
+  for (let g = 0; out.length < 51 && g < 40000; g++) {
+    const u = 0.56 + rng() * 0.22, v = 0.3 + rng() * 0.52;
+    if (!dressAt(u, v) || out.some(d => Math.hypot((d[0] - u) * 0.96, d[1] - v) < 0.034)) continue;
+    out.push([u, v, 0.02 + rng() * 0.014, rng() < 0.5 ? CREAM : BROWN]);
+  }
+  // flowers and rings arrive mixed together
+  return out.map((d, i) => [hash(i, 9), d]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
+})();
+const PARTS = [
+  [[.50, .075, .095, .07, -.2], DARK, '@%&#'],
+  [[.485, .18, .045, .085, .25], SKIN, '%&8'],
+  [[.56, .21, .05, .065, -.15], SKIN, '%&:'],
+  [[.645, .16, .055, .075, .1], COPPER, '*O@'],
+  [[.585, .125, .04, .035, 0], DARK, '@%']
+];
+
+/* ---------- the seven steps ---------- */
+function gold(t){
+  // gold leaf goes on flake by flake, in square patches
+  each((x,y)=>{
+    if(hash(x,y)>t/2.2)return;
+    const p=hash(x/9|0,y/6|0),h=hash(y,x);
+    const k=.8+.5*p+.12*Math.sin(T*1.6+h*40);
+    tint(x,y,'.:;*+%#'[p*4+h*3|0],LEAF[p*4|0],k);
+  });
+  for(let i=0;i<110&&t>1;i++){         // dust drifts and glints
+    const x=hash(i,3)*COLS+T*(.5+hash(i,5));
+    const y=hash(i,4)*ROWS+T*.6,s=Math.sin(T*2+i*1.9);
+    if(s>.5)tint(x%COLS,y%ROWS,'*+'[i%2],SPARK,1+s);
+  }
+}
+function meadow(t){
+  // a cliff of flowers grows up; the grass sways in the wind
+  const rise=ease(clamp(t/2.2));
+  each((x,y,u,v)=>{
+    if(v<1-(1-cliff(u))*rise||u>.83)return;
+    const h=hash(x,y),w=Math.sin(T*1.8+u*40+v*90);
+    const c=BLOOM[h*99%5|0];
+    if(h>.82)return tint(x,y,'@*o'[h*99%3|0],c,1.1+.2*w);
+    tint(x,y,'/\\|'[(w>0)+(h>.5)],GRASS[h*4|0],.95+.3*h);
+  });
+}
+function aura(t){
+  // a golden bell pours down around them; light runs across it
+  const fill=ease(clamp(t/2.2)),run=(T*.55)%2.5-.3;
+  each((x,y,u,v)=>{
+    const e=bell(u,v);
+    if(!e||v>.06+.8*fill-hash(x,y)*.04)return;
+    const h=hash(x,y),s=Math.sin(u*17+v*41+T*.8)+Math.sin(v*21-T*.6);
+    const shine=Math.exp(-sq(u+v*.9-run)/.006);
+    const ch=e<.012?'|':'@O0o8~='[h*7|0];
+    const c=e<.012?RIM:CLOAK[h*5|0];
+    tint(x,y,ch,c,1.25+.06*s+2.2*shine);
+  });
+}
+function robe(t){
+  // his robe: black, white and silver blocks, laid like tiles
+  RECTS.forEach(([x0,y0,w,h,k],n)=>{
+    if(t<n*.045)return;
+    const m=.9+.1*Math.sin(T*2.4+n);
+    for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+      const e=hash(x0+i,y0+j);
+      tint(x0+i,y0+j,k?'=#|'[e*3|0]:' ',PALE[k],m);
+    }
+  });
+}
+function dress(t){
+  // her dress blooms: rings that keep flowing outward
+  DOTS.forEach(([u,v,size,pal],n)=>{
+    const r=size*ease(clamp((t-n*.035)/.7));
+    around(u,v,r,(x,y,d,a,b)=>{
+      if(!dressAt(a,b))return;
+      const ring=mod(Math.floor(d/size*3-T*1.4),3);
+      if(ring==2)return;               // gold shows between the rings
+      tint(x,y,ring?'o':'0',pal[ring],1.2);
+    });
+  });
+}
+function lovers(t){
+  // then the two of them: her face, his curls, her copper hair
+  PARTS.forEach(([o,pal,chs],n)=>{
+    const p=ease(clamp((t-n*.18)/.9));
+    each((x,y,u,v)=>{
+      if(!oval(u,v,o)||hash(x,y)>p)return;
+      const h=hash(y,x),c=pal[h*9%pal.length|0];
+      tint(x,y,chs[h*chs.length|0],c,.92+.1*Math.sin(T*2+h*9));
+    });
+  });
+}
+function vines(t){
+  // golden strands slip from her feet down the cliff of flowers
+  for(let i=0;i<7;i++){
+    const len=ease(clamp(t/1.8-i*.07))*.2;
+    for(let v=.82;v<.82+len;v+=.012){
+      const f=(v-.82)/.2;
+      const u=.72+i*.017-.05*f+.02*Math.sin(v*60+i+T*1.3);
+      tint(X(u),Y(v),i%2?'(':')',GILT,1.1+f);
+    }
+  }
+}
+
+/* ---------- timeline ---------- */
+const DUR = 24, DELAY = 0.4, TYPE = 2.0, PROMPT_AT = 19.8, PROMPT = '> "the kiss", gustav klimt, 1908';
+const STEPS = [
+  { fn: gold, start: 0, line: 112 }, { fn: meadow, start: 3.2, line: 127 }, { fn: aura, start: 6.2, line: 138 },
+  { fn: robe, start: 9.2, line: 152 }, { fn: dress, start: 11.6, line: 163 }, { fn: lovers, start: 14.4, line: 175 },
+  { fn: vines, start: 17.2, line: 187 }
+];
+STEPS.forEach(s => {
+  const lines = s.fn.toString().split("\n");
+  const indent = Math.min.apply(null, lines.slice(1).filter(l => l.trim()).map(l => l.match(/^ */)[0].length));
+  s.src = lines.map((l, i) => i ? l.slice(indent) : l).join("\n");
+  s.name = s.fn.name;
+});
+const stepAt = t => { let k = 0; STEPS.forEach((s, i) => { if (t >= s.start - 1e-6) k = i; }); return k; };
+
+/* ---------- drawing ---------- */
+const styleCache = new Map();
+const rgb = (r, g, b) => { const k = (r << 16) | (g << 8) | b; let s = styleCache.get(k); if (!s) { s = "rgb(" + r + "," + g + "," + b + ")"; styleCache.set(k, s); } return s; };
+
+function paintGrid() {
+  CH.fill(null);
+  STEPS.forEach(s => { const t = T - s.start - DELAY; if (t >= 0) s.fn(t); });
+  ctx.fillStyle = "#0e0905"; ctx.fillRect(ART.x, ART.y, ART.w, ART.h);
+  ctx.save(); ctx.beginPath(); ctx.rect(ART.x, ART.y, ART.w, ART.h); ctx.clip();
+  ctx.font = "700 13.5px " + MONO; ctx.textBaseline = "alphabetic";
+  const cw = ART.w / COLS, chh = ART.h / ROWS;
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const i = y * COLS + x, c = CH[i];
+    if (!c || c === " ") continue;
+    ctx.fillStyle = rgb(CR[i], CG[i], CB[i]);
+    ctx.fillText(c, ART.x + x * cw - 0.4, ART.y + (y + 0.82) * chh);
+  }
+  ctx.restore();
+}
+
+const KW = /^(function|const|let|for|if|return|var)$/;
+function tokens(line) {
+  const out = [], re = /(\/\/.*)|('(?:[^'\\]|\\.)*')|(\.?\d[\d.]*)|([A-Za-z_]\w*)|(\s+)|(.)/g;
+  let m;
+  while ((m = re.exec(line))) {
+    const s = m[0];
+    let col = "#e6dfd0";
+    if (m[1]) col = "#6e675a";
+    else if (m[2]) col = "#9ece6a";
+    else if (m[3]) col = "#7fb4ff";
+    else if (m[4]) col = KW.test(s) ? "#f0708a" : (line.slice(re.lastIndex, re.lastIndex + 1) === "(" ? "#f2b84b" : "#e6dfd0");
+    else if (m[6]) col = "#bdb5a2";
+    out.push([s, col]);
+  }
+  return out;
+}
+
+function drawCode(si) {
+  const s = STEPS[si], typed = Math.floor(s.src.length * clamp((T - s.start) / TYPE));
+  const lines = s.src.slice(0, typed).split("\n");
+  ctx.font = "16px " + MONO;
+  const cw = ctx.measureText("M").width;
+  let y = 934;
+  lines.forEach((ln, i) => {
+    ctx.fillStyle = "#5d574a"; ctx.textAlign = "left"; ctx.fillText(String(s.line + i), 30, y);
+    let x = 78;
+    tokens(ln).forEach(([txt, col]) => { ctx.fillStyle = col; ctx.fillText(txt, x, y); x += txt.length * cw; });
+    if (i === lines.length - 1 && (typed < s.src.length || Math.floor(T * 2) % 2 === 0)) { ctx.fillStyle = "#f2b84b"; ctx.fillRect(x + 1, y - 14, cw * 0.7, 19); }
+    y += 24.5;
+  });
+}
+
+function render() {
+  ctx.setTransform(SC, 0, 0, SC, 0, 0);
+  ctx.fillStyle = "#0b0805"; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  // header
+  ctx.font = "700 19px " + MONO; ctx.fillStyle = "#6ee7a0"; ctx.fillText("~/art $", 30, 44);
+  ctx.fillStyle = "#efe6d2"; ctx.fillText("node the_kiss.js", 30 + 8 * 11.4, 44);
+  ctx.font = "400 15px " + MONO; ctx.fillStyle = "#8d8573"; ctx.textAlign = "right"; ctx.fillText("t " + T.toFixed(2).padStart(5, "0") + "s", 690, 44);
+  ctx.textAlign = "left";
+  const b = Math.max(0, T - STEPS[3].start - DELAY), d = Math.max(0, T - STEPS[4].start - DELAY), g = Math.max(0, T - DELAY);
+  if (T >= PROMPT_AT) {
+    const n = Math.min(PROMPT.length, Math.floor((T - PROMPT_AT) * 14));
+    ctx.font = "700 17px " + MONO; ctx.fillStyle = "#f5d36b"; ctx.fillText(PROMPT.slice(0, n), 30, 80);
+  } else {
+    const blocks = T < STEPS[3].start + DELAY ? 0 : Math.min(RECTS.length, Math.floor(b / 0.045) + 1);
+    const rings = T < STEPS[4].start + DELAY ? 0 : Math.min(DOTS.length, Math.floor(d / 0.035) + 1);
+    const strokes = T < DELAY ? 0 : Math.round(N * 0.995 * clamp(g / 2.2));
+    ctx.font = "400 14.5px " + MONO; ctx.fillStyle = "#b8975a";
+    ctx.fillText("blocks " + String(blocks).padStart(2, "0") + "/" + RECTS.length + "   rings " + String(rings).padStart(2, "0") + "/" + DOTS.length + "   strokes " + String(strokes).padStart(4, "0"), 30, 80);
+  }
+  paintGrid();
+  // tab bar
+  const si = stepAt(T);
+  ctx.fillStyle = "rgba(239,230,210,0.12)"; ctx.fillRect(0, 848, W, 1);
+  ctx.font = "700 17px " + MONO; ctx.fillStyle = "#efe6d2"; ctx.textAlign = "left"; ctx.fillText("the_kiss.js", 30, 886);
+  ctx.fillStyle = "#f2b84b"; ctx.fillRect(30, 895, 120, 2);
+  for (let k = 0; k < 7; k++) { ctx.fillStyle = k < si ? "#f2b84b" : (k === si ? "#ffe3a0" : "#3a3122"); ctx.fillRect(690 - (7 - k) * 22 + 6, 872, 16, 16); }
+  ctx.font = "400 15px " + MONO; ctx.fillStyle = "#8d8573"; ctx.textAlign = "right";
+  ctx.fillText("step " + (si + 1) + "/7  " + STEPS[si].name + "()", 690 - 7 * 22 - 8, 886);
+  ctx.textAlign = "left";
+  drawCode(si);
+}
+
+/* ---------- controls ---------- */
+const $ = id => document.getElementById(id);
+let playing = true, stopAt = null, speed = 1, rec = null, scrubbing = false;
+
+$("play").addEventListener("click", () => { if (T >= DUR - 0.01) { T = 0; playing = true; } else playing = !playing; stopAt = null; });
+$("next").addEventListener("click", () => {
+  if (T >= DUR - 0.01) T = 0;
+  const i = stepAt(T);
+  stopAt = i + 1 < STEPS.length ? STEPS[i + 1].start : DUR; playing = true;
+});
+$("restart").addEventListener("click", () => { T = 0; playing = true; stopAt = null; });
+$("speed").addEventListener("change", e => { speed = +e.target.value; });
+$("scrub").addEventListener("pointerdown", () => { scrubbing = true; });
+window.addEventListener("pointerup", () => { scrubbing = false; });
+$("scrub").addEventListener("input", e => { T = +e.target.value; playing = false; stopAt = null; });
+
+function updateUI() {
+  $("play").textContent = playing ? "Pause" : (T >= DUR - 0.01 ? "Replay" : "Play");
+  if (!scrubbing) $("scrub").value = T;
+}
+
+/* ---------- music ---------- */
+const MUSIC = "please-please-please.mp3";          /* file name, filled in for the GitHub build */
+const MUSIC_START = 19.5;  /* seconds into the file where "So please, please, please..." begins; nudge if it is off */
+let bgm = null, bgmOn = true;
+function bgmFrom() { try { bgm.currentTime = MUSIC_START; } catch (e) {} }
+function bgmPlay() { if (bgm && bgmOn) bgm.play().catch(() => {}); }
+if (MUSIC) {
+  bgm = new Audio(MUSIC); bgm.preload = "auto";
+  bgm.addEventListener("loadedmetadata", bgmFrom);
+  bgm.addEventListener("ended", () => { bgmFrom(); bgmPlay(); });
+  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
+  $("bgmbtn").hidden = false;
+  $("bgmbtn").addEventListener("click", () => {
+    bgmOn = !bgmOn; $("bgmbtn").textContent = bgmOn ? "Music: on" : "Music: off";
+    if (bgmOn) bgmPlay(); else bgm.pause();
+  });
+  const first = e => {
+    ["click", "keydown", "touchend"].forEach(ev => document.removeEventListener(ev, first, true));
+    if (e.target.closest && e.target.closest("#bgmbtn")) return;
+    bgmPlay();
+  };
+  ["click", "keydown", "touchend"].forEach(ev => document.addEventListener(ev, first, true));
+  ["play", "restart"].forEach(id => $(id).addEventListener("click", () => { if (id === "restart" || T >= DUR - 0.01 || T === 0) bgmFrom(); bgmPlay(); }));
+}
+
+/* ---------- save video, with a preview first ---------- */
+let pend = null;
+function closePreview() { $("modal").hidden = true; $("pv").removeAttribute("src"); if (pend) { URL.revokeObjectURL(pend.url); pend = null; } }
+$("mclose").addEventListener("click", closePreview);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("modal").hidden) closePreview(); });
+$("mdl").addEventListener("click", () => {
+  if (!pend) return;
+  const a = document.createElement("a"); a.href = pend.url; a.download = pend.name;
+  document.body.appendChild(a); a.click(); a.remove(); closePreview();
+});
+$("rec").addEventListener("click", () => {
+  if (rec) return;
+  if (!window.MediaRecorder || !cv.captureStream) { $("rec").textContent = "Not supported here"; return; }
+  const types = ["video/mp4;codecs=avc1", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  const mime = types.find(t => MediaRecorder.isTypeSupported(t)) || "", chunks = [];
+  let mr;
+  const stream = cv.captureStream(30);
+  if (bgm && bgmOn) {
+    try {
+      const as = (bgm.captureStream || bgm.mozCaptureStream).call(bgm);
+      as.getAudioTracks().forEach(t => stream.addTrack(t));
+      bgmFrom(); bgm.play().catch(() => {});
+    } catch (e) {}
+  }
+  try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : undefined); }
+  catch (err) { $("rec").textContent = "Not supported here"; return; }
+  mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  mr.onstop = () => {
+    const type = mr.mimeType || mime || "video/webm", blob = new Blob(chunks, { type }), url = URL.createObjectURL(blob);
+    pend = { url, name: "the-kiss." + (type.indexOf("mp4") >= 0 ? "mp4" : "webm") };
+    $("pv").src = url; $("modal").hidden = false; $("mdl").focus();
+    rec = null; ["play", "next", "restart", "rec"].forEach(id => { $(id).disabled = false; }); $("scrub").disabled = false;
+    $("rec").textContent = "Save video"; playing = false;
+  };
+  ["play", "next", "restart", "rec"].forEach(id => { $(id).disabled = true; }); $("scrub").disabled = true;
+  $("rec").textContent = "Recording...";
+  rec = { mr, t0: performance.now(), ending: false };
+  mr.start();
+});
+
+/* ---------- run ---------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (rec) {
+    T = Math.min(DUR, (now - rec.t0) / 1000);
+    if (T >= DUR && !rec.ending) { rec.ending = true; setTimeout(() => { if (rec && rec.mr.state === "recording") rec.mr.stop(); }, 250); }
+  } else if (playing) {
+    T += dt * speed;
+    if (stopAt !== null && T >= stopAt) { T = stopAt; playing = false; stopAt = null; }
+    if (T >= DUR) { T = DUR; playing = false; }
+  }
+  render(); updateUI();
+  requestAnimationFrame(frame);
+}
+const go = () => { last = performance.now(); requestAnimationFrame(frame); };
+if (document.fonts && document.fonts.load) {
+  Promise.race([Promise.all([document.fonts.load("12px 'JetBrains Mono'"), document.fonts.load("700 16px 'JetBrains Mono'")]), new Promise(r => setTimeout(r, 1500))]).then(go, go);
+} else go();
+})();
+</script>
