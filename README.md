@@ -36,7 +36,7 @@ In `buildScene()`, the `F` array holds each flower's position (`c`), facing dire
 
 ## Live demo
 
-Add your GitHub Pages link here once it is published.
+https://nakul-yadav01.github.io/The-Kiss/
 
 ## The Kiss in Code (`kiss.html`)
 
@@ -49,5 +49,3 @@ A second page in this repo. It paints Gustav Klimt's *The Kiss* (1908, public do
 - Open it at `/kiss.html` next to the lilies page
 
 
-### Music on the Kiss page
-Upload `please-please-please.mp3` next to `kiss.html`. It starts on the first tap and begins at the "So please, please, please..." line. If the start is off, change `MUSIC_START` (seconds) near the top of the music section in `kiss.html`. It is a commercial karaoke track, so keep the repo private or expect posts to be muted.
